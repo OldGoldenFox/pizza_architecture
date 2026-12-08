@@ -6,7 +6,10 @@ import time
 from pathlib import Path
 from typing import List, Literal, Optional
 
+import json
+
 import pymysql
+import redis
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
@@ -107,6 +110,23 @@ def init_database():
     print("Таблицы созданы во всех экземплярах СУБД", flush=True)
 
 
+# ---------- Кеш (Redis) ----------
+# Пользователи кешируются по ключу user:<id> со сроком жизни CACHE_TTL секунд.
+
+CACHE_TTL = int(os.getenv("CACHE_TTL", "60"))
+cache = redis.Redis(host=os.getenv("REDIS_HOST", "localhost"),
+                    port=int(os.getenv("REDIS_PORT", "6379")), decode_responses=True)
+
+
+def cache_get_user(user_id: int):
+    data = cache.get(f"user:{user_id}")
+    return json.loads(data) if data else None
+
+
+def cache_set_user(user: dict):
+    cache.set(f"user:{user['id']}", json.dumps(user, ensure_ascii=False), ex=CACHE_TTL)
+
+
 @app.on_event("startup")
 def on_startup():
     init_database()
@@ -127,6 +147,14 @@ class UserCreate(BaseModel):
 class User(BaseModel):
     id: int
     login: str
+    first_name: str
+    last_name: str
+    email: str
+    phone: str
+    address: str
+
+
+class UserUpdate(BaseModel):
     first_name: str
     last_name: str
     email: str
@@ -201,7 +229,26 @@ def create_user(user: UserCreate):
          user.email, user.phone, user.address),
         shard=shard_of(new_id),
     )
-    return get_user(new_id)
+    # сквозная запись: сразу кладём нового пользователя в кеш
+    saved = load_user_from_db(new_id)
+    cache_set_user(saved)
+    return saved
+
+
+@app.put("/user/{user_id}", response_model=User, tags=["Пользователи"],
+         summary="Изменение данных пользователя",
+         description="Сквозная запись: изменения сохраняются в БД и сразу обновляются в кеше")
+def update_user(user_id: int, user: UserUpdate):
+    load_user_from_db(user_id)  # 404, если пользователя нет
+    execute(
+        "UPDATE users SET first_name = %s, last_name = %s, email = %s, phone = %s, address = %s "
+        "WHERE id = %s",
+        (user.first_name, user.last_name, user.email, user.phone, user.address, user_id),
+        shard=shard_of(user_id),
+    )
+    saved = load_user_from_db(user_id)
+    cache_set_user(saved)
+    return saved
 
 
 @app.get("/user/search", response_model=List[User], tags=["Пользователи"],
@@ -226,8 +273,21 @@ def get_user_by_login(login: str):
 
 @app.get("/user/{user_id}", response_model=User, tags=["Пользователи"],
          summary="Получение пользователя по идентификатору",
-         description="Запрос идёт сразу на нужный шард: id % 2")
-def get_user(user_id: int):
+         description="Сквозное чтение: сначала ищем в кеше Redis, если нет, берём из БД "
+                     "(с нужного шарда, id % 2) и кладём в кеш. "
+                     "Параметр use_cache=false отключает кеш (для сравнения скорости)")
+def get_user(user_id: int, use_cache: bool = True):
+    if use_cache:
+        user = cache_get_user(user_id)
+        if user:
+            return user
+    user = load_user_from_db(user_id)
+    if use_cache:
+        cache_set_user(user)
+    return user
+
+
+def load_user_from_db(user_id: int):
     user = query(f"SELECT {USER_FIELDS} FROM users WHERE id = %s", (user_id,), one=True,
                  shard=shard_of(user_id))
     if not user:

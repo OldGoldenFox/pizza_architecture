@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 echo === Downloading images (with retries) ===
 for /l %%i in (1,1,10) do (
-  docker pull python:3.12-slim && docker pull mariadb:11 && docker pull proxysql/proxysql:2.7.1 && goto run
+  docker pull python:3.12-slim && docker pull mariadb:11 && docker pull proxysql/proxysql:2.7.1 && docker pull redis:7 && goto run
   echo Network error, retry in 5 seconds...
   timeout /t 5 >nul
 )

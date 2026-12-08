@@ -55,6 +55,17 @@ docker compose exec shard0 mariadb -upizza -ppizza pizza -e "SELECT id, login FR
 docker compose exec shard1 mariadb -upizza -ppizza pizza -e "SELECT id, login FROM users"
 ```
 
+## Задание 4: Data Cache (Redis)
+
+Данные пользователей кешируются в **Redis** по ключу `user:<id>`.
+
+* **Срок жизни** записи в кеше: 60 секунд (переменная `CACHE_TTL` в docker-compose.yml).
+* **Сквозное чтение** (`GET /user/{id}`): сначала ищем пользователя в Redis. Если его там нет, читаем из БД (с нужного шарда) и кладём в кеш.
+* **Сквозная запись** (`POST /user` и `PUT /user/{id}`): данные сохраняются в БД и сразу записываются в кеш.
+* Параметр `use_cache=false` отключает кеш, чтобы сравнить скорость.
+
+Результаты нагрузочного тестирования утилитой wrk: [performance.md](performance.md). С кешем сервис быстрее примерно в 7 раз.
+
 ## Запуск
 
 Двойной щелчок по `start.bat` (или команда `docker compose up --build`).
@@ -77,6 +88,7 @@ docker compose exec shard1 mariadb -upizza -ppizza pizza -e "SELECT id, login FR
 | POST | /order | Создание заказа |
 | GET | /order?user_id=1 | Заказы пользователя |
 | GET | /order/{id} | Заказ по id |
+| PUT | /user/{id} | Изменение пользователя |
 | PUT | /order/{id}/status | Изменение статуса заказа |
 
 Тестовые пользователи: ivanov, petrova, sidorov, akhmetov и другие (пароль у всех 12345).
