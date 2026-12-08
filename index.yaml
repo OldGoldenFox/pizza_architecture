@@ -9,6 +9,9 @@ paths:
       tags:
       - Пользователи
       summary: Создание нового пользователя
+      description: 'Пользователь не сохраняется в БД сразу: команда отправляется в
+        Kafka, а в БД её записывает отдельный сервис. Ответ 202 значит «принято в
+        обработку»'
       operationId: create_user_user_post
       requestBody:
         required: true
@@ -17,7 +20,7 @@ paths:
             schema:
               $ref: '#/components/schemas/UserCreate'
       responses:
-        '201':
+        '202':
           description: Successful Response
           content:
             application/json:
@@ -59,8 +62,8 @@ paths:
       tags:
       - Пользователи
       summary: Изменение данных пользователя
-      description: 'Сквозная запись: изменения сохраняются в БД и сразу обновляются
-        в кеше'
+      description: Изменения отправляются в Kafka, в БД и кеш их записывает отдельный
+        сервис
       operationId: update_user_user__user_id__put
       parameters:
       - name: user_id
@@ -76,7 +79,7 @@ paths:
             schema:
               $ref: '#/components/schemas/UserUpdate'
       responses:
-        '200':
+        '202':
           description: Successful Response
           content:
             application/json:

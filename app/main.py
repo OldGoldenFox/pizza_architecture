@@ -1,19 +1,21 @@
-"""REST-сервис пиццерии: пользователи, меню и заказы. Данные хранятся в MariaDB."""
+"""REST-сервис пиццерии: пользователи, меню и заказы.
+
+Чтение идёт из БД и кеша. Создание и изменение пользователя не пишутся в БД напрямую:
+команда отправляется в Kafka (топик user-commands), а в БД её сохраняет отдельный
+сервис app/consumer.py (шаблон CQRS).
+"""
 import hashlib
+import json
 import os
-import re
-import time
-from pathlib import Path
 from typing import List, Literal, Optional
 
-import json
-
-import pymysql
-import redis
+from confluent_kafka import Producer
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
+from app.db import (USER_FIELDS, cache_get_user, cache_set_user, execute, find_user,
+                    init_database, query, query_all_shards)
 from app.openapi30 import to_openapi30
 
 app = FastAPI(
@@ -21,111 +23,6 @@ app = FastAPI(
     description="REST API для работы с пользователями, меню и заказами пиццерии",
     version="1.0.0",
 )
-
-
-# ---------- Подключение к БД ----------
-# Приложение подключается к ProxySQL. Запросы к пользователям помечаются
-# комментарием /* shard_0 */ или /* shard_1 */, по нему ProxySQL выбирает сервер.
-# Запросы без комментария идут в основную БД (товары и заказы).
-
-SHARD_COUNT = 2
-DB_DIR = Path(__file__).resolve().parent.parent / "db"
-
-
-def get_conn():
-    return pymysql.connect(
-        host=os.getenv("DB_HOST", "localhost"),
-        port=int(os.getenv("DB_PORT", "6033")),
-        user=os.getenv("DB_USER", "pizza"),
-        password=os.getenv("DB_PASSWORD", "pizza"),
-        database=os.getenv("DB_NAME", "pizza"),
-        charset="utf8mb4",
-        cursorclass=pymysql.cursors.DictCursor,
-        autocommit=True,
-    )
-
-
-def shard_of(user_id: int) -> int:
-    """Номер шарда по первичному ключу: чётные id на шард 0, нечётные на шард 1."""
-    return user_id % SHARD_COUNT
-
-
-def with_hint(sql, shard):
-    return sql if shard is None else f"/* shard_{shard} */ {sql}"
-
-
-def query(sql, params=(), one=False, shard=None):
-    """Выполнить SELECT и вернуть одну строку или список строк."""
-    with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(with_hint(sql, shard), params)
-        return cur.fetchone() if one else cur.fetchall()
-
-
-def execute(sql, params=(), shard=None):
-    """Выполнить INSERT/UPDATE и вернуть id новой записи."""
-    with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(with_hint(sql, shard), params)
-        return cur.lastrowid
-
-
-def query_all_shards(sql, params=()):
-    """Выполнить запрос на всех шардах и объединить результат."""
-    rows = []
-    for shard in range(SHARD_COUNT):
-        rows.extend(query(sql, params, shard=shard))
-    return sorted(rows, key=lambda r: r["id"])
-
-
-def run_sql_file(name, shard=None):
-    for statement in (DB_DIR / name).read_text(encoding="utf-8").split(";"):
-        lines = [l for l in statement.splitlines() if not l.strip().startswith("--")]
-        sql = "\n".join(lines).strip()
-        if sql:
-            execute(sql, shard=shard)
-
-
-def init_database():
-    """При старте создаёт таблицы во всех экземплярах СУБД и загружает тестовые данные."""
-    for attempt in range(60):
-        try:
-            for shard in range(SHARD_COUNT):
-                query("SELECT 1", shard=shard)
-            query("SELECT 1")
-            break
-        except pymysql.MySQLError:
-            print("Жду базы данных...", flush=True)
-            time.sleep(2)
-
-    run_sql_file("main.sql")
-    for shard in range(SHARD_COUNT):
-        run_sql_file("shard.sql", shard=shard)
-
-    # тестовые пользователи: каждый пользователь уходит на свой шард
-    text = (DB_DIR / "users.sql").read_text(encoding="utf-8")
-    for statement in text.split(";"):
-        match = re.search(r"VALUES\s*\((\d+)", statement)
-        if match:
-            sql = "\n".join(l for l in statement.splitlines() if not l.strip().startswith("--"))
-            execute(sql.strip(), shard=shard_of(int(match.group(1))))
-    print("Таблицы созданы во всех экземплярах СУБД", flush=True)
-
-
-# ---------- Кеш (Redis) ----------
-# Пользователи кешируются по ключу user:<id> со сроком жизни CACHE_TTL секунд.
-
-CACHE_TTL = int(os.getenv("CACHE_TTL", "60"))
-cache = redis.Redis(host=os.getenv("REDIS_HOST", "localhost"),
-                    port=int(os.getenv("REDIS_PORT", "6379")), decode_responses=True)
-
-
-def cache_get_user(user_id: int):
-    data = cache.get(f"user:{user_id}")
-    return json.loads(data) if data else None
-
-
-def cache_set_user(user: dict):
-    cache.set(f"user:{user['id']}", json.dumps(user, ensure_ascii=False), ex=CACHE_TTL)
-
 
 @app.on_event("startup")
 def on_startup():
@@ -205,9 +102,6 @@ class StatusUpdate(BaseModel):
     status: Literal["NEW", "COOKING", "DELIVERING", "DELIVERED", "CANCELLED"]
 
 
-USER_FIELDS = "id, login, first_name, last_name, email, phone, address"
-
-
 @app.get("/", include_in_schema=False)
 def root():
     return RedirectResponse("/docs")
@@ -215,40 +109,49 @@ def root():
 
 # ---------- Пользователи ----------
 
-@app.post("/user", response_model=User, status_code=201, tags=["Пользователи"],
-          summary="Создание нового пользователя")
+# ---------- Kafka: команды на запись пользователей ----------
+
+KAFKA_TOPIC = os.getenv("KAFKA_TOPIC", "user-commands")
+_producer = None
+
+
+def send_command(action: str, user: dict):
+    """Отправить команду (create/update) в топик Kafka. В БД её сохранит consumer."""
+    global _producer
+    if _producer is None:
+        _producer = Producer({"bootstrap.servers": os.getenv("KAFKA_SERVERS", "localhost:9092")})
+    message = json.dumps({"action": action, "user": user}, ensure_ascii=False)
+    _producer.produce(KAFKA_TOPIC, key=str(user["id"]), value=message.encode("utf-8"))
+    if _producer.flush(10) > 0:
+        raise HTTPException(503, "Очередь Kafka недоступна")
+
+
+@app.post("/user", response_model=User, status_code=202, tags=["Пользователи"],
+          summary="Создание нового пользователя",
+          description="Пользователь не сохраняется в БД сразу: команда отправляется в Kafka, "
+                      "а в БД её записывает отдельный сервис. Ответ 202 значит «принято в обработку»")
 def create_user(user: UserCreate):
     if query_all_shards("SELECT id FROM users WHERE login = %s", (user.login,)):
         raise HTTPException(409, "Пользователь с таким логином уже существует")
-    password_hash = hashlib.sha256(user.password.encode()).hexdigest()
     new_id = execute("INSERT INTO user_ids VALUES ()")  # новый id из основной БД
-    execute(
-        "INSERT INTO users (id, login, password, first_name, last_name, email, phone, address) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-        (new_id, user.login, password_hash, user.first_name, user.last_name,
-         user.email, user.phone, user.address),
-        shard=shard_of(new_id),
-    )
-    # сквозная запись: сразу кладём нового пользователя в кеш
-    saved = load_user_from_db(new_id)
-    cache_set_user(saved)
-    return saved
+    data = user.model_dump()
+    data["id"] = new_id
+    data["password"] = hashlib.sha256(user.password.encode()).hexdigest()
+    send_command("create", data)
+    data.pop("password")
+    return data
 
 
-@app.put("/user/{user_id}", response_model=User, tags=["Пользователи"],
+@app.put("/user/{user_id}", response_model=User, status_code=202, tags=["Пользователи"],
          summary="Изменение данных пользователя",
-         description="Сквозная запись: изменения сохраняются в БД и сразу обновляются в кеше")
+         description="Изменения отправляются в Kafka, в БД и кеш их записывает отдельный сервис")
 def update_user(user_id: int, user: UserUpdate):
-    load_user_from_db(user_id)  # 404, если пользователя нет
-    execute(
-        "UPDATE users SET first_name = %s, last_name = %s, email = %s, phone = %s, address = %s "
-        "WHERE id = %s",
-        (user.first_name, user.last_name, user.email, user.phone, user.address, user_id),
-        shard=shard_of(user_id),
-    )
-    saved = load_user_from_db(user_id)
-    cache_set_user(saved)
-    return saved
+    current = load_user_from_db(user_id)  # 404, если пользователя нет
+    data = user.model_dump()
+    data["id"] = user_id
+    send_command("update", data)
+    current.update(data)
+    return current
 
 
 @app.get("/user/search", response_model=List[User], tags=["Пользователи"],
@@ -288,8 +191,7 @@ def get_user(user_id: int, use_cache: bool = True):
 
 
 def load_user_from_db(user_id: int):
-    user = query(f"SELECT {USER_FIELDS} FROM users WHERE id = %s", (user_id,), one=True,
-                 shard=shard_of(user_id))
+    user = find_user(user_id)
     if not user:
         raise HTTPException(404, "Пользователь не найден")
     return user
