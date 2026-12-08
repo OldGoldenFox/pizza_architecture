@@ -64,7 +64,7 @@ docker compose exec shard1 mariadb -upizza -ppizza pizza -e "SELECT id, login FR
 * **Сквозная запись** (`POST /user` и `PUT /user/{id}`): данные сохраняются в БД и сразу записываются в кеш.
 * Параметр `use_cache=false` отключает кеш, чтобы сравнить скорость.
 
-Результаты нагрузочного тестирования утилитой wrk: [performance.md](performance.md). С кешем сервис быстрее примерно в 7 раз.
+Результаты нагрузочного тестирования утилитой wrk: [performance.md](performance.md). С кешем сервис быстрее в 2.6 раза на Windows (Docker) и в 7.4 раза на Linux.
 
 ## Запуск
 
