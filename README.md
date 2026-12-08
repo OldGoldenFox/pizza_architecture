@@ -14,10 +14,11 @@
 
 REST-сервис на Python (FastAPI), данные хранятся в MariaDB.
 
+
 | Файл | Содержание |
 |------|------------|
 | [app/main.py](app/main.py) | Код REST-сервиса |
-| [db/init.sql](db/init.sql) | Скрипт создания БД, таблиц и тестовых данных |
+| [db/main.sql](db/main.sql), [db/shard.sql](db/shard.sql), [db/users.sql](db/users.sql) | Скрипты создания таблиц и тестовых данных |
 | [index.yaml](index.yaml) | Спецификация API в формате OpenAPI 3.0 |
 | [Dockerfile](Dockerfile) | Сборка образа сервиса |
 | [docker-compose.yml](docker-compose.yml) | Запуск сервиса вместе с MariaDB |
@@ -29,15 +30,38 @@ REST-сервис на Python (FastAPI), данные хранятся в MariaD
 * `orders` - заказы
 * `order_items` - позиции заказа
 
-### Запуск
+## Задание 3: Database sharding (MariaDB + ProxySQL)
+
+Таблица пользователей разделена на два сервера MariaDB (шарда) по первичному ключу:
+
+* **shard0** хранит пользователей с чётным id
+* **shard1** хранит пользователей с нечётным id
+
+Остальные таблицы (товары, заказы) лежат в основной БД **db**.
+
+Как это работает:
+
+1. Приложение подключается не к базам напрямую, а к **ProxySQL** (порт 6033).
+2. К запросам по пользователям приложение добавляет комментарий `/* shard_0 */` или `/* shard_1 */`. Номер шарда считается как `id % 2`.
+3. ProxySQL по этому комментарию отправляет запрос на нужный сервер (правила в [proxysql/proxysql.cnf](proxysql/proxysql.cnf)). Запросы без комментария идут в основную БД.
+4. Новый id пользователя выдаёт основная БД (таблица `user_ids`), поэтому id не повторяются между шардами, а пользователи распределяются поровну.
+5. Поиск по маске имени и фамилии и поиск по логину выполняются на обоих шардах, результаты объединяются.
+6. При старте приложение само создаёт таблицы во всех экземплярах СУБД и загружает тестовые данные.
+
+Проверить, где лежат пользователи:
 
 ```
-docker compose up --build
+docker compose exec shard0 mariadb -upizza -ppizza pizza -e "SELECT id, login FROM users"
+docker compose exec shard1 mariadb -upizza -ppizza pizza -e "SELECT id, login FROM users"
 ```
+
+## Запуск
+
+Двойной щелчок по `start.bat` (или команда `docker compose up --build`).
 
 После запуска откройте в браузере http://localhost:8080/docs. Там можно выполнить любой запрос кнопкой «Try it out».
 
-Остановка: `Ctrl+C`, затем `docker compose down`.
+Остановка: закрыть окно или запустить `stop.bat`.
 
 ### Основные запросы
 

@@ -1,6 +1,9 @@
 """REST-сервис пиццерии: пользователи, меню и заказы. Данные хранятся в MariaDB."""
 import hashlib
 import os
+import re
+import time
+from pathlib import Path
 from typing import List, Literal, Optional
 
 import pymysql
@@ -18,11 +21,18 @@ app = FastAPI(
 
 
 # ---------- Подключение к БД ----------
+# Приложение подключается к ProxySQL. Запросы к пользователям помечаются
+# комментарием /* shard_0 */ или /* shard_1 */, по нему ProxySQL выбирает сервер.
+# Запросы без комментария идут в основную БД (товары и заказы).
+
+SHARD_COUNT = 2
+DB_DIR = Path(__file__).resolve().parent.parent / "db"
+
 
 def get_conn():
     return pymysql.connect(
         host=os.getenv("DB_HOST", "localhost"),
-        port=int(os.getenv("DB_PORT", "3306")),
+        port=int(os.getenv("DB_PORT", "6033")),
         user=os.getenv("DB_USER", "pizza"),
         password=os.getenv("DB_PASSWORD", "pizza"),
         database=os.getenv("DB_NAME", "pizza"),
@@ -32,18 +42,74 @@ def get_conn():
     )
 
 
-def query(sql, params=(), one=False):
+def shard_of(user_id: int) -> int:
+    """Номер шарда по первичному ключу: чётные id на шард 0, нечётные на шард 1."""
+    return user_id % SHARD_COUNT
+
+
+def with_hint(sql, shard):
+    return sql if shard is None else f"/* shard_{shard} */ {sql}"
+
+
+def query(sql, params=(), one=False, shard=None):
     """Выполнить SELECT и вернуть одну строку или список строк."""
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(sql, params)
+        cur.execute(with_hint(sql, shard), params)
         return cur.fetchone() if one else cur.fetchall()
 
 
-def execute(sql, params=()):
+def execute(sql, params=(), shard=None):
     """Выполнить INSERT/UPDATE и вернуть id новой записи."""
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(sql, params)
+        cur.execute(with_hint(sql, shard), params)
         return cur.lastrowid
+
+
+def query_all_shards(sql, params=()):
+    """Выполнить запрос на всех шардах и объединить результат."""
+    rows = []
+    for shard in range(SHARD_COUNT):
+        rows.extend(query(sql, params, shard=shard))
+    return sorted(rows, key=lambda r: r["id"])
+
+
+def run_sql_file(name, shard=None):
+    for statement in (DB_DIR / name).read_text(encoding="utf-8").split(";"):
+        lines = [l for l in statement.splitlines() if not l.strip().startswith("--")]
+        sql = "\n".join(lines).strip()
+        if sql:
+            execute(sql, shard=shard)
+
+
+def init_database():
+    """При старте создаёт таблицы во всех экземплярах СУБД и загружает тестовые данные."""
+    for attempt in range(60):
+        try:
+            for shard in range(SHARD_COUNT):
+                query("SELECT 1", shard=shard)
+            query("SELECT 1")
+            break
+        except pymysql.MySQLError:
+            print("Жду базы данных...", flush=True)
+            time.sleep(2)
+
+    run_sql_file("main.sql")
+    for shard in range(SHARD_COUNT):
+        run_sql_file("shard.sql", shard=shard)
+
+    # тестовые пользователи: каждый пользователь уходит на свой шард
+    text = (DB_DIR / "users.sql").read_text(encoding="utf-8")
+    for statement in text.split(";"):
+        match = re.search(r"VALUES\s*\((\d+)", statement)
+        if match:
+            sql = "\n".join(l for l in statement.splitlines() if not l.strip().startswith("--"))
+            execute(sql.strip(), shard=shard_of(int(match.group(1))))
+    print("Таблицы созданы во всех экземплярах СУБД", flush=True)
+
+
+@app.on_event("startup")
+def on_startup():
+    init_database()
 
 
 # ---------- Модели данных ----------
@@ -124,14 +190,16 @@ def root():
 @app.post("/user", response_model=User, status_code=201, tags=["Пользователи"],
           summary="Создание нового пользователя")
 def create_user(user: UserCreate):
-    if query("SELECT id FROM users WHERE login = %s", (user.login,), one=True):
+    if query_all_shards("SELECT id FROM users WHERE login = %s", (user.login,)):
         raise HTTPException(409, "Пользователь с таким логином уже существует")
     password_hash = hashlib.sha256(user.password.encode()).hexdigest()
-    new_id = execute(
-        "INSERT INTO users (login, password, first_name, last_name, email, phone, address) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (user.login, password_hash, user.first_name, user.last_name,
+    new_id = execute("INSERT INTO user_ids VALUES ()")  # новый id из основной БД
+    execute(
+        "INSERT INTO users (id, login, password, first_name, last_name, email, phone, address) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (new_id, user.login, password_hash, user.first_name, user.last_name,
          user.email, user.phone, user.address),
+        shard=shard_of(new_id),
     )
     return get_user(new_id)
 
@@ -139,27 +207,29 @@ def create_user(user: UserCreate):
 @app.get("/user/search", response_model=List[User], tags=["Пользователи"],
          summary="Поиск пользователя по маске имени и фамилии",
          description="Маска: начало имени или фамилии, можно использовать * или %. "
-                     "Например first_name=Ив* и last_name=Иван*")
+                     "Например first_name=Ив* и last_name=Иван*. Поиск идёт по всем шардам")
 def search_users(first_name: str = "*", last_name: str = "*"):
     fn = first_name.replace("*", "%")
     ln = last_name.replace("*", "%")
-    return query(f"SELECT {USER_FIELDS} FROM users WHERE first_name LIKE %s AND last_name LIKE %s",
-                 (fn, ln))
+    return query_all_shards(
+        f"SELECT {USER_FIELDS} FROM users WHERE first_name LIKE %s AND last_name LIKE %s", (fn, ln))
 
 
 @app.get("/user", response_model=User, tags=["Пользователи"],
          summary="Поиск пользователя по логину")
 def get_user_by_login(login: str):
-    user = query(f"SELECT {USER_FIELDS} FROM users WHERE login = %s", (login,), one=True)
-    if not user:
+    users = query_all_shards(f"SELECT {USER_FIELDS} FROM users WHERE login = %s", (login,))
+    if not users:
         raise HTTPException(404, "Пользователь не найден")
-    return user
+    return users[0]
 
 
 @app.get("/user/{user_id}", response_model=User, tags=["Пользователи"],
-         summary="Получение пользователя по идентификатору")
+         summary="Получение пользователя по идентификатору",
+         description="Запрос идёт сразу на нужный шард: id % 2")
 def get_user(user_id: int):
-    user = query(f"SELECT {USER_FIELDS} FROM users WHERE id = %s", (user_id,), one=True)
+    user = query(f"SELECT {USER_FIELDS} FROM users WHERE id = %s", (user_id,), one=True,
+                 shard=shard_of(user_id))
     if not user:
         raise HTTPException(404, "Пользователь не найден")
     return user

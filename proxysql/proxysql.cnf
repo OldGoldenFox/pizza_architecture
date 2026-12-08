@@ -1,0 +1,46 @@
+# ProxySQL: шардирование таблицы пользователей
+#
+# hostgroup 1  - основная БД (товары, заказы, генератор id пользователей)
+# hostgroup 10 - шард 0 (пользователи с чётным id)
+# hostgroup 11 - шард 1 (пользователи с нечётным id)
+#
+# Приложение добавляет к запросу комментарий /* shard_0 */ или /* shard_1 */,
+# и ProxySQL по нему отправляет запрос на нужный сервер.
+# Запросы без комментария идут в основную БД.
+
+datadir="/var/lib/proxysql"
+
+admin_variables=
+{
+    admin_credentials="admin:admin"
+    mysql_ifaces="0.0.0.0:6032"
+}
+
+mysql_variables=
+{
+    threads=2
+    max_connections=1024
+    interfaces="0.0.0.0:6033"
+    default_schema="pizza"
+    server_version="11.4.0"
+    monitor_username="pizza"
+    monitor_password="pizza"
+}
+
+mysql_servers=
+(
+    { address="db",     port=3306, hostgroup=1,  max_connections=200 },
+    { address="shard0", port=3306, hostgroup=10, max_connections=200 },
+    { address="shard1", port=3306, hostgroup=11, max_connections=200 }
+)
+
+mysql_users=
+(
+    { username="pizza", password="pizza", default_hostgroup=1, active=1 }
+)
+
+mysql_query_rules=
+(
+    { rule_id=1, active=1, match_pattern="shard_0", destination_hostgroup=10, apply=1 },
+    { rule_id=2, active=1, match_pattern="shard_1", destination_hostgroup=11, apply=1 }
+)

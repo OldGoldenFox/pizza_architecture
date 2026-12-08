@@ -1,29 +1,50 @@
+# Основная БД (товары, заказы), два шарда с пользователями и ProxySQL перед ними.
+# Таблицы создаёт само приложение при старте.
+
+x-mariadb: &mariadb
+  image: mariadb:11
+  environment:
+    MARIADB_ROOT_PASSWORD: root
+    MARIADB_DATABASE: pizza
+    MARIADB_USER: pizza
+    MARIADB_PASSWORD: pizza
+  healthcheck:
+    test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+    interval: 5s
+    timeout: 5s
+    retries: 30
+
 services:
   db:
-    image: mariadb:11
-    environment:
-      MARIADB_ROOT_PASSWORD: root
-      MARIADB_DATABASE: pizza
-      MARIADB_USER: pizza
-      MARIADB_PASSWORD: pizza
+    <<: *mariadb
+
+  shard0:
+    <<: *mariadb
+
+  shard1:
+    <<: *mariadb
+
+  proxysql:
+    image: proxysql/proxysql:2.7.1
     volumes:
-      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
+      - ./proxysql/proxysql.cnf:/etc/proxysql.cnf
+    depends_on:
+      db:
+        condition: service_healthy
+      shard0:
+        condition: service_healthy
+      shard1:
+        condition: service_healthy
 
   app:
     build: .
     ports:
       - "8080:8080"
     environment:
-      DB_HOST: db
-      DB_PORT: 3306
+      DB_HOST: proxysql
+      DB_PORT: 6033
       DB_USER: pizza
       DB_PASSWORD: pizza
       DB_NAME: pizza
     depends_on:
-      db:
-        condition: service_healthy
+      - proxysql

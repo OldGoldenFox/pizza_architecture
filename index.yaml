@@ -60,7 +60,7 @@ paths:
       - Пользователи
       summary: Поиск пользователя по маске имени и фамилии
       description: 'Маска: начало имени или фамилии, можно использовать * или %. Например
-        first_name=Ив* и last_name=Иван*'
+        first_name=Ив* и last_name=Иван*. Поиск идёт по всем шардам'
       operationId: search_users_user_search_get
       parameters:
       - name: first_name
@@ -98,6 +98,7 @@ paths:
       tags:
       - Пользователи
       summary: Получение пользователя по идентификатору
+      description: 'Запрос идёт сразу на нужный шард: id % 2'
       operationId: get_user_user__user_id__get
       parameters:
       - name: user_id
