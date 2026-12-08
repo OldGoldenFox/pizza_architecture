@@ -1,0 +1,571 @@
+openapi: 3.0.3
+info:
+  title: Сервис заказа пиццы
+  description: REST API для работы с пользователями, меню и заказами пиццерии
+  version: 1.0.0
+paths:
+  /user:
+    post:
+      tags:
+      - Пользователи
+      summary: Создание нового пользователя
+      operationId: create_user_user_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Пользователи
+      summary: Поиск пользователя по логину
+      operationId: get_user_by_login_user_get
+      parameters:
+      - name: login
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Login
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /user/search:
+    get:
+      tags:
+      - Пользователи
+      summary: Поиск пользователя по маске имени и фамилии
+      description: 'Маска: начало имени или фамилии, можно использовать * или %. Например
+        first_name=Ив* и last_name=Иван*'
+      operationId: search_users_user_search_get
+      parameters:
+      - name: first_name
+        in: query
+        required: false
+        schema:
+          type: string
+          default: '*'
+          title: First Name
+      - name: last_name
+        in: query
+        required: false
+        schema:
+          type: string
+          default: '*'
+          title: Last Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+                title: Response Search Users User Search Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /user/{user_id}:
+    get:
+      tags:
+      - Пользователи
+      summary: Получение пользователя по идентификатору
+      operationId: get_user_user__user_id__get
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: User Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /product:
+    post:
+      tags:
+      - Меню
+      summary: Добавление товара в меню
+      operationId: create_product_product_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Меню
+      summary: Получение списка товаров (меню)
+      operationId: list_products_product_get
+      parameters:
+      - name: category
+        in: query
+        required: false
+        schema:
+          description: Например pizza, drink, snack
+          title: Category
+          type: string
+          nullable: true
+        description: Например pizza, drink, snack
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Product'
+                title: Response List Products Product Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /product/{product_id}:
+    get:
+      tags:
+      - Меню
+      summary: Получение информации о товаре
+      operationId: get_product_product__product_id__get
+      parameters:
+      - name: product_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Product Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /order:
+    post:
+      tags:
+      - Заказы
+      summary: Создание заказа
+      description: Проверяет пользователя и берёт цены товаров из меню
+      operationId: create_order_order_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Заказы
+      summary: Получение списка заказов пользователя
+      operationId: list_orders_order_get
+      parameters:
+      - name: user_id
+        in: query
+        required: true
+        schema:
+          type: integer
+          title: User Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Order'
+                title: Response List Orders Order Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /order/{order_id}:
+    get:
+      tags:
+      - Заказы
+      summary: Получение информации о заказе
+      operationId: get_order_order__order_id__get
+      parameters:
+      - name: order_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Order Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /order/{order_id}/status:
+    put:
+      tags:
+      - Заказы
+      summary: Изменение статуса заказа
+      operationId: update_status_order__order_id__status_put
+      parameters:
+      - name: order_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Order Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatusUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+components:
+  schemas:
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    Order:
+      properties:
+        id:
+          type: integer
+          title: Id
+        user_id:
+          type: integer
+          title: User Id
+        status:
+          type: string
+          title: Status
+        total_price:
+          type: number
+          title: Total Price
+        delivery_address:
+          type: string
+          title: Delivery Address
+        created_at:
+          type: string
+          title: Created At
+        items:
+          items:
+            $ref: '#/components/schemas/OrderItem'
+          type: array
+          title: Items
+      type: object
+      required:
+      - id
+      - user_id
+      - status
+      - total_price
+      - delivery_address
+      - created_at
+      - items
+      title: Order
+    OrderCreate:
+      properties:
+        user_id:
+          type: integer
+          title: User Id
+        delivery_address:
+          type: string
+          title: Delivery Address
+        items:
+          items:
+            $ref: '#/components/schemas/OrderItemCreate'
+          type: array
+          title: Items
+      type: object
+      required:
+      - user_id
+      - delivery_address
+      - items
+      title: OrderCreate
+    OrderItem:
+      properties:
+        product_id:
+          type: integer
+          title: Product Id
+        quantity:
+          type: integer
+          title: Quantity
+        price:
+          type: number
+          title: Price
+      type: object
+      required:
+      - product_id
+      - quantity
+      - price
+      title: OrderItem
+    OrderItemCreate:
+      properties:
+        product_id:
+          type: integer
+          title: Product Id
+        quantity:
+          type: integer
+          title: Quantity
+      type: object
+      required:
+      - product_id
+      - quantity
+      title: OrderItemCreate
+    Product:
+      properties:
+        name:
+          type: string
+          title: Name
+        description:
+          type: string
+          title: Description
+        category:
+          type: string
+          title: Category
+        size:
+          type: string
+          title: Size
+        price:
+          type: number
+          title: Price
+        id:
+          type: integer
+          title: Id
+      type: object
+      required:
+      - name
+      - description
+      - category
+      - size
+      - price
+      - id
+      title: Product
+    ProductCreate:
+      properties:
+        name:
+          type: string
+          title: Name
+        description:
+          type: string
+          title: Description
+        category:
+          type: string
+          title: Category
+        size:
+          type: string
+          title: Size
+        price:
+          type: number
+          title: Price
+      type: object
+      required:
+      - name
+      - description
+      - category
+      - size
+      - price
+      title: ProductCreate
+    StatusUpdate:
+      properties:
+        status:
+          type: string
+          enum:
+          - NEW
+          - COOKING
+          - DELIVERING
+          - DELIVERED
+          - CANCELLED
+          title: Status
+      type: object
+      required:
+      - status
+      title: StatusUpdate
+    User:
+      properties:
+        id:
+          type: integer
+          title: Id
+        login:
+          type: string
+          title: Login
+        first_name:
+          type: string
+          title: First Name
+        last_name:
+          type: string
+          title: Last Name
+        email:
+          type: string
+          title: Email
+        phone:
+          type: string
+          title: Phone
+        address:
+          type: string
+          title: Address
+      type: object
+      required:
+      - id
+      - login
+      - first_name
+      - last_name
+      - email
+      - phone
+      - address
+      title: User
+    UserCreate:
+      properties:
+        login:
+          type: string
+          title: Login
+        password:
+          type: string
+          title: Password
+        first_name:
+          type: string
+          title: First Name
+        last_name:
+          type: string
+          title: Last Name
+        email:
+          type: string
+          title: Email
+        phone:
+          type: string
+          title: Phone
+        address:
+          type: string
+          title: Address
+      type: object
+      required:
+      - login
+      - password
+      - first_name
+      - last_name
+      - email
+      - phone
+      - address
+      title: UserCreate
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
